@@ -1,259 +1,50 @@
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
-import 'package:image/image.as' as img; // Alias to avoid naming conflicts with Widgets
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:csv/csv.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as im;
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
-
-void main() {
-  runApp(const OheAtdApp());
-}
-
-class OheAtdApp extends StatelessWidget {
-  const OheAtdApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'OHE ATD Smart Tool',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF050a0f),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF00d4ff),
-          secondary: Color(0xFF00ff41),
-        ),
-      ),
-      home: const AtdHomeScreen(),
-    );
-  }
-}
-
-class AtdHomeScreen extends StatefulWidget {
-  const AtdHomeScreen({super.key});
-
-  @override
-  State<AtdHomeScreen> createState() => _AtdHomeScreenState();
-}
-
-class _AtdHomeScreenState extends State<AtdHomeScreen> {
-  // Controllers & States
-  final TextEditingController _lengthController = TextEditingController(text: "750.0");
-  final TextEditingController _tempController = TextEditingController(text: "35.0");
-  final TextEditingController _structController = TextEditingController(text: "101/A");
-  
-  String _areaName = "Manual Mode / Section A";
-
-  // Calculation Logic
-  double get _tensionLength => double.tryParse(_lengthController.text) ?? 750.0;
-  double get _temperature => double.tryParse(_tempController.text) ?? 35.0;
-
-  double get _delta => _tensionLength * 0.000017 * (35 - _temperature) * 1000;
-  double get _xVal => 1300 + _delta;
-  double get _yVal => 2300 + (3 * _delta);
-
-  // --- 3K RESOLUTION IMAGE GENERATOR & STORAGE ---
-  Future<void> _generateAndSaveImage(BuildContext context) async {
-    // Check & Request Storage Permission
-    var status = await Permission.storage.request();
-    if (!status.isGranted && Platform.isAndroid) {
-      // For Android 11+, manage external storage or app-specific dir works fine
-      await Permission.manageExternalStorage.request();
-    }
-
-    // IST Time Format
-    final istTime = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
-    String currDt = DateFormat('dd-MMM-yyyy hh:mm:ss a').format(istTime);
-
-    int scale = 3;
-    int width = 900 * scale;
-    int height = 550 * scale;
-
-    // Create Image Buffer using 'image' package
-    img.Image image = img.Image(width: width, height: height);
-    img.fill(image, color: img.ColorRgb8(5, 10, 15)); // background #050a0f
-
-    // Draw Outer Border (#00d4ff)
-    img.fillRect(image, x1: 20 * scale, y1: 20 * scale, x2: width - (20 * scale), y2: 20 * scale + (5 * scale), color: img.ColorRgb8(0, 212, 255));
-    img.fillRect(image, x1: 20 * scale, y1: height - (25 * scale), x2: width - (20 * scale), y2: height - (20 * scale), color: img.ColorRgb8(0, 212, 255));
-    img.fillRect(image, x1: 20 * scale, y1: 20 * scale, x2: 25 * scale, y2: height - (20 * scale), color: img.ColorRgb8(0, 212, 255));
-    img.fillRect(image, x1: width - (25 * scale), y1: 20 * scale, x2: width - (20 * scale), y2: height - (20 * scale), color: img.ColorRgb8(0, 212, 255));
-
-    // Save PNG to local application documents or downloads folder
-    try {
-      final bytes = img.encodePng(image);
-      Directory? directory;
-      if (Platform.isAndroid) {
-        directory = Directory('/storage/emulated/0/Download');
-        if (!await directory.exists()) {
-          directory = await getExternalStorageDirectory();
-        }
-      } else {
-        directory = await getApplicationDocumentsDirectory();
-      }
-
-      String fileName = "ATD_Record_${DateFormat('yyyyMMdd_HHmmss').format(istTime)}.png";
-      final file = File('${directory!.path}/$fileName');
-      await file.writeAsBytes(bytes);
-
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('✅ Image Saved Successfully in Downloads!\nPath: ${file.path}'), backgroundColor: Colors.green),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Error Saving Image: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('OHE ATD Smart Tool', style: TextStyle(color: Color(0xFF00d4ff), fontWeight: FontWeight.bold)),
-        centerTitle: true,
-        backgroundColor: const Color(0xFF1c2128),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Active Section Box
-            Container(
-              padding: const EdgeInsets.all(15),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1c2128),
-                border: Border.all(color: const Color(0xFF00d4ff), width: 2),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Column(
-                children: [
-                  const Text('📡 ACTIVE SECTION', style: TextStyle(color: Color(0xFF00d4ff), fontSize: 14, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 5),
-                  Text(_areaName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white), textAlign: TextAlign.center),
-                ],
-              ),
-            ),
-            const SizedBox(height: 15),
-
-            // Structure No Input
-            TextField(
-              controller: _structController,
-              decoration: const InputDecoration(
-                labelText: 'Structure No',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.architecture, color: Color(0xFF00d4ff)),
-              ),
-            ),
-            const SizedBox(height: 15),
-
-            // Tension Length Input & Display
-            TextField(
-              controller: _lengthController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Tension Length (L) in meters',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.straighten, color: Color(0xFF00ff41)),
-              ),
-              onChanged: (val) => setState(() {}),
-            ),
-            const SizedBox(height: 15),
-
-            // Temperature Input
-            TextField(
-              controller: _tempController,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Current Temperature (°C)',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.thermostat, color: Color(0xFF00d4ff)),
-              ),
-              onChanged: (val) => setState(() {}),
-            ),
-            const SizedBox(height: 20),
-
-            // Results Display Cards
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.all(15),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1c2128),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF00ff41)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('X (Pulley Gap)', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                        const SizedBox(height: 5),
-                        Text('${_xVal.toString_fixed_safe(1)} mm', style: const TextStyle(color: Color(0xFF00ff41), fontSize: 18, fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.all(15),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1c2128),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF00ff41)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Y (Weight Height)', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                        const SizedBox(height: 5),
-                        Text('${_yVal.toString_fixed_safe(1)} mm', style: const TextStyle(color: Color(0xFF00ff41), fontSize: 18, fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 30),
-
-            // Save Image Button
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF002b49),
-                foregroundColor: const Color(0xFFccff00),
-                side: const BorderSide(color: Color(0xFF00d4ff), width: 2),
-                minimumSize: const Size.fromHeight(55),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              icon: const Icon(Icons.save, color: Color(0xFFccff00)),
-              label: const Text('💾 SAVE HD IMAGE', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              onPressed: () => _generateAndSaveImage(context),
-            ),
-            const SizedBox(height: 40),
-
-            // Footer
-            const Center(
-              child: Text(
-                'DEVELOPED BY: A.K.MULCHANDANI JE/TRD',
-                style: TextStyle(fontSize: 10, color: Colors.grey, letterSpacing: 1.2),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-extension on double {
-  String toString_fixed_safe(int fractionDigits) {
-    return toStringAsFixed(fractionDigits);
-  }
-}
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_xlsio/xlsio.dart' as xl;
+import 'package:share_plus/share_plus.dart';
+void main()=>runApp(const ATDApp());
+class ATDApp extends StatefulWidget {const ATDApp({super.key}); @override State<ATDApp> createState()=>_ATDApp();}
+class _ATDApp extends State<ATDApp>{bool dark=true; @override Widget build(BuildContext context)=>MaterialApp(debugShowCheckedModeBanner:false,title:'ATD Smart Tool',theme:ThemeData(colorSchemeSeed:Colors.blue,brightness:dark?Brightness.dark:Brightness.light,useMaterial3:true),home:Home(toggle:()=>setState(()=>dark=!dark)));}
+class Home extends StatefulWidget{final VoidCallback toggle;const Home({super.key,required this.toggle});@override State<Home> createState()=>_Home();}
+class _Home extends State<Home>{
+final remarks=TextEditingController(); bool fetched=false; String inspectionType="Patrolling / Visual Inspection"; int? editing; DateTimeRange? reportRange; final staff=TextEditingController(), structure=TextEditingController(), length=TextEditingController(), temp=TextEditingController(text:'35'), mx=TextEditingController(), my=TextEditingController();
+Map<String,double> master={}; List<Map<String,dynamic>> records=[]; late SharedPreferences prefs; bool ready=false,online=true,busy=false; String syncTime='Bundled data', location='',photo=''; Position? pos;
+double? get delta {final l=double.tryParse(length.text),t=double.tryParse(temp.text);return l==null||t==null||!l.isFinite||!t.isFinite||l<=0?null:l*.000017*(35-t)*1000;}
+String get x=>delta==null?'':(1300+delta!).toStringAsFixed(1); String get y=>delta==null?'':(2300+3*delta!).toStringAsFixed(1);
+@override void initState(){super.initState();init();}
+Map<String,double> parse(String s){final rows=const CsvToListConverter(shouldParseNumbers:false).convert(s.replaceAll('\r\n','\n'),eol:'\n'); if(rows.isEmpty||rows.first.length<2||rows.first[0].toString().replaceAll('\ufeff','').trim()!='Structure_No'||rows.first[1].toString().trim()!='Tension_Length')throw Exception('Invalid master header'); final m=<String,double>{};for(final r in rows.skip(1)){if(r.length<2)continue;final n=double.tryParse(r[1].toString());if(n!=null&&n.isFinite&&n>0&&r[0].toString().trim().isNotEmpty)m[r[0].toString().trim()]=n;}if(m.isEmpty)throw Exception('Empty master');return m;}
+Future<void> init()async{prefs=await SharedPreferences.getInstance(); final bundled=await rootBundle.loadString('atd_data.csv');try{master=parse(prefs.getString('master')??bundled);}catch(_){master=parse(bundled);}syncTime=prefs.getString('sync')??'Bundled data';staff.text=prefs.getString('staff')??'';records=(jsonDecode(prefs.getString('records')??'[]') as List).map((e)=>Map<String,dynamic>.from(e)).toList();if(!mounted)return;setState(()=>ready=true);await sync();}
+void msg(Object s){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$s')));}
+Future<void> sync()async{if(!online||busy)return;setState(()=>busy=true);try{final r=await http.get(Uri.parse('https://docs.google.com/spreadsheets/d/1vfioGSmpC7a5S8SMUpCk9xn-mtttvcTecLEQ1Sd6XkU/export?format=csv')).timeout(const Duration(seconds:15));if(r.statusCode!=200)throw Exception('HTTP ${r.statusCode}');final data=utf8.decode(r.bodyBytes);final m=parse(data);await prefs.setString('master',data);syncTime=DateTime.now().toLocal().toString();await prefs.setString('sync',syncTime);if(mounted)setState(()=>master=m);msg('Master synced: ${m.length} structures');}catch(e){msg('Sync unavailable; offline master retained');}finally{if(mounted)setState(()=>busy=false);}}
+Future<void> gps()async{if(!await Geolocator.isLocationServiceEnabled())throw Exception('Enable location');var p=await Geolocator.checkPermission();if(p==LocationPermission.denied)p=await Geolocator.requestPermission();if(p==LocationPermission.denied||p==LocationPermission.deniedForever)throw Exception('Location permission required');pos=await Geolocator.getCurrentPosition().timeout(const Duration(seconds:30));location='${pos!.latitude.toStringAsFixed(6)}, ${pos!.longitude.toStringAsFixed(6)}';if(mounted)setState((){});}
+Future<void> weather()async{try{await gps();if(!online)return;final r=await http.get(Uri.parse('https://api.open-meteo.com/v1/forecast?latitude=${pos!.latitude}&longitude=${pos!.longitude}&current=temperature_2m')).timeout(const Duration(seconds:15));if(r.statusCode!=200)throw Exception('Weather unavailable');temp.text=jsonDecode(r.body)['current']['temperature_2m'].toString();if(mounted)setState((){});}catch(e){msg(e);}}
+Future<void> camera()async{try{if(structure.text.trim().isEmpty)throw Exception('Enter structure number first');try{await gps();}catch(_){location='GPS unavailable';pos=null;}final f=await ImagePicker().pickImage(source:ImageSource.camera,maxWidth:1600,imageQuality:85);if(f==null)return;final pic=im.decodeImage(await f.readAsBytes());if(pic==null)throw Exception('Invalid photo');final p=im.bakeOrientation(pic);im.fillRect(p,x1:0,y1:p.height-100,x2:p.width-1,y2:p.height-1,color:im.ColorRgb8(0,0,0));im.drawString(p,'Structure: ${structure.text}',font:im.arial24,x:12,y:p.height-94,color:im.ColorRgb8(255,255,255));im.drawString(p,location,font:im.arial24,x:12,y:p.height-64,color:im.ColorRgb8(255,255,255));im.drawString(p,DateTime.now().toLocal().toString().split('.')[0],font:im.arial24,x:12,y:p.height-34,color:im.ColorRgb8(255,255,255));final dir=await getApplicationDocumentsDirectory();photo='${dir.path}/atd_${DateTime.now().microsecondsSinceEpoch}.jpg';await File(photo).writeAsBytes(im.encodeJpg(p,quality:85));if(mounted)setState((){});}catch(e){msg(e);}}
+Future<void> save()async{if(staff.text.trim().isEmpty||structure.text.trim().isEmpty||delta==null||!validMeasured(mx.text)||!validMeasured(my.text)){msg('Complete required fields and enter valid optional measurements');return;}final r=<String,dynamic>{'Date':DateTime.now().toLocal().toIso8601String(),'Structure':structure.text,'Length':length.text,'Temperature':temp.text,'Chart X':x,'Chart Y':y,'Measured X':mx.text,'Measured Y':my.text,'Location':location,'Photo':photo,'Staff':staff.text,'Remarks':remarks.text,'Inspection Type':inspectionType};final next=[...records];if(editing==null){next.add(r);}else{r['Date']=records[editing!]['Date'];next[editing!]=r;}await prefs.setString('records',jsonEncode(next));await prefs.setString('staff',staff.text);setState((){records=next;editing=null;photo='';mx.clear();my.clear();remarks.clear();});msg('Inspection saved');}
+bool validMeasured(String v)=>v.trim().isEmpty||(double.tryParse(v)?.isFinite==true && double.parse(v)>=0);
+String reading(dynamic v)=>v==null||v.toString().trim().isEmpty?'Not Measured':v.toString();
+String deviation(dynamic a,dynamic b){final m=double.tryParse('$a'),c=double.tryParse('$b');return m==null||c==null?'Not Measured':(m-c).toStringAsFixed(1);}
+Future<void> export()async{try{if(records.isEmpty){msg('No inspections');return;}final w=xl.Workbook();final s=w.worksheets[0];s.name='ATD Inspections';final range=await showDateRangePicker(context:context,firstDate:DateTime(2020),lastDate:DateTime.now(),initialDateRange:DateTimeRange(start:DateTime.now(),end:DateTime.now()));if(range==null){w.dispose();return;}final selected=records.where((r){final d=DateTime.tryParse('${r['Date']}');return d!=null&&!d.isBefore(range.start)&&d.isBefore(range.end.add(const Duration(days:1)));}).toList();if(selected.isEmpty){w.dispose();msg('No records in selected dates');return;}final keys=['Date','Structure','Length','Temperature','Chart X','Chart Y','Measured X','Measured Y','Deviation X','Deviation Y','Location','Staff','Inspection Type','Remarks','Photo'];for(var c=0;c<keys.length;c++){s.getRangeByIndex(1,c+1).setText(keys[c]);s.getRangeByIndex(1,c+1).cellStyle.bold=true;s.getRangeByIndex(1,c+1).columnWidth=22;}for(var i=0;i<selected.length;i++){final r=selected[i];for(var c=0;c<keys.length;c++){final k=keys[c];if(k=='Photo'){final f=File(r[k]??'');if(await f.exists()){final decoded=im.decodeImage(await f.readAsBytes());if(decoded!=null){final bytes=im.encodePng(im.copyResize(decoded,width:320));final p=s.pictures.addStream(i+2,c+1,bytes);p.width=240;p.height=180;s.getRangeByIndex(i+2,c+1).rowHeight=145;s.getRangeByIndex(i+2,c+1).columnWidth=38;}}else{s.getRangeByIndex(i+2,c+1).setText('No photo');}}else{s.getRangeByIndex(i+2,c+1).setText(k.startsWith('Measured')?reading(r[k]):k=='Deviation X'?deviation(r['Measured X'],r['Chart X']):k=='Deviation Y'?deviation(r['Measured Y'],r['Chart Y']):'${r[k]??''}');}}}final bytes=w.saveAsStream();w.dispose();final dir=await getTemporaryDirectory();final f=File('${dir.path}/ATD_${DateTime.now().millisecondsSinceEpoch}.xlsx');await f.writeAsBytes(bytes);await Share.shareXFiles([XFile(f.path)]);}catch(e){msg(e);}}
+Widget field(String label,TextEditingController c,{bool numeric=false})=>Padding(padding:const EdgeInsets.symmetric(vertical:5),child:TextField(controller:c,keyboardType:numeric?const TextInputType.numberWithOptions(decimal:true,signed:true):TextInputType.text,decoration:InputDecoration(labelText:label,border:const OutlineInputBorder()),onChanged:(_)=>setState((){if(c==length)fetched=false;})));
+void about()=>showAboutDialog(context:context,applicationName:'ATD Smart Tool',applicationVersion:'2.1.0',children:[const Text('TRD • Rajkot Division | Western Railway\n\nDigital field utility for ATD inspection, calculation, offline records, master data sync and reporting.\n\nDesigned & Developed by\nA. K. Mulchandani\nJE/TRD/RJT\n\nFor internal use. Verify calculations against approved ATD charts and railway instructions.')]);
+Map<String,dynamic> current()=>{'Date':DateTime.now().toLocal().toIso8601String(),'Structure':structure.text,'Length':length.text,'Temperature':temp.text,'Chart X':x,'Chart Y':y,'Measured X':mx.text,'Measured Y':my.text,'Location':location,'Photo':photo,'Staff':staff.text,'Remarks':remarks.text,'Inspection Type':inspectionType};
+Future<void> chooseStructure() async {final result=await showSearch<String>(context:context,delegate:StructureSearch(master));if(result!=null&&result.isNotEmpty&&mounted)setState((){structure.text=result;length.text='${master[result]}';fetched=true;photo='';});}
+void editRecord(int i){final r=records[i];setState((){editing=i;staff.text='${r['Staff']??''}';structure.text='${r['Structure']??''}';length.text='${r['Length']??''}';temp.text='${r['Temperature']??''}';mx.text='${r['Measured X']??''}';my.text='${r['Measured Y']??''}';remarks.text='${r['Remarks']??''}';location='${r['Location']??''}';photo='${r['Photo']??''}';inspectionType=r['Inspection Type']??'Patrolling / Visual Inspection';fetched=false;});}
+Future<void> dpr(Map<String,dynamic> r) async {await Navigator.push(context,MaterialPageRoute(builder:(_)=>DprPage(record:r)));}
+Widget valueCard(String label,String value){final dark=Theme.of(context).brightness==Brightness.dark;return Expanded(child:Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:dark?const Color(0xff172f59):const Color(0xffdbeafe),borderRadius:BorderRadius.circular(16)),child:Column(children:[Text(label,style:TextStyle(color:dark?Colors.lightBlue[100]:Colors.blue[900])),FittedBox(child:Text(value.isEmpty?'—':value,style:TextStyle(fontSize:32,fontWeight:FontWeight.bold,color:dark?Colors.white:Colors.blue[900]))),Text('mm',style:TextStyle(color:dark?Colors.white70:Colors.blue[900]))])));}
+@override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('ATD Smart Tool'),actions:[IconButton(onPressed:widget.toggle,icon:const Icon(Icons.brightness_6)),IconButton(onPressed:about,icon:const Icon(Icons.info_outline))]),body:!ready?const Center(child:CircularProgressIndicator()):ListView(padding:const EdgeInsets.all(16),children:[Container(padding:const EdgeInsets.all(20),decoration:BoxDecoration(color:const Color(0xff172f59),borderRadius:BorderRadius.circular(18)),child:const Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Icon(Icons.train,color:Colors.white,size:32),Text('TRD • RAJKOT DIVISION',style:TextStyle(color:Colors.white,fontWeight:FontWeight.bold,fontSize:21)),Text('ATD Inspection & Reporting | V2.1',style:TextStyle(color:Colors.white70))])),SwitchListTile(title:Text(online?'Online mode':'Offline mode'),value:online,onChanged:(v){setState(()=>online=v);if(v)sync();}),Text('${master.length} structures | Last sync: $syncTime'),OutlinedButton(onPressed:online&&!busy?sync:null,child:Text(busy?'Syncing...':'Sync master data')),field('Staff name',staff),DropdownButtonFormField<String>(value:inspectionType,items:const [DropdownMenuItem(value:'Patrolling / Visual Inspection',child:Text('Patrolling / Visual Inspection')),DropdownMenuItem(value:'Maintenance / Power Block',child:Text('Maintenance / Power Block'))],onChanged:(v)=>setState(()=>inspectionType=v!),isExpanded:true,decoration:const InputDecoration(labelText:'Inspection type')),const SizedBox(height:12),OutlinedButton.icon(onPressed:chooseStructure,icon:const Icon(Icons.search),label:Text(structure.text.isEmpty?'Search / Select Structure ▼': '${structure.text} ▼')),TextField(controller:structure,decoration:const InputDecoration(labelText:'Structure number / manual entry'),onChanged:(v)=>setState((){fetched=master.containsKey(v);length.text=fetched?'${master[v]}':'';photo='';})),if(fetched)Container(padding:const EdgeInsets.all(12),child:Text('✓ ${length.text} m — Master data',style:const TextStyle(color:Colors.green,fontSize:23,fontWeight:FontWeight.bold))),field('Tension length (m)',length,numeric:true),field('Temperature (°C)',temp,numeric:true),Row(children:[const Icon(Icons.thermostat),Expanded(child:LinearProgressIndicator(value:((double.tryParse(temp.text)??0)/60).clamp(0.0,1.0).toDouble())),Text(' ${temp.text} °C')]),OutlinedButton(onPressed:weather,child:Text(online?'GPS & live temperature':'GPS coordinates')),Text(location),const SizedBox(height:12),Row(children:[valueCard('CALCULATED X',x),const SizedBox(width:10),valueCard('CALCULATED Y',y)]),field('Measured X (mm) – optional',mx,numeric:true),field('Measured Y (mm) – optional',my,numeric:true),Text('Deviation X: ${deviation(mx.text,x)} | Y: ${deviation(my.text,y)}'),field('Remarks / observations',remarks),OutlinedButton.icon(onPressed:camera,icon:const Icon(Icons.camera_alt),label:const Text('Capture geotagged photo')),if(photo.isNotEmpty)Image.file(File(photo),height:180,errorBuilder:(_,__,___)=>const Text('Photo unavailable')),FilledButton(onPressed:save,child:Text(editing==null?'Save inspection':'Update inspection')),OutlinedButton(onPressed:()async{if(staff.text.trim().isEmpty||structure.text.trim().isEmpty||delta==null||!validMeasured(mx.text)||!validMeasured(my.text)){msg('Complete required fields');return;}final count=records.length;await save();if(mounted&&records.length>count){setState((){structure.clear();length.clear();fetched=false;location='';pos=null;});await chooseStructure();}},child:const Text('Save & Next Structure')),OutlinedButton.icon(onPressed:()=>delta==null?msg('Enter valid length and temperature'):dpr(current()),icon:const Icon(Icons.image),label:const Text('Preview / Save / Share DPR')),OutlinedButton(onPressed:export,child:const Text('Date-wise Excel with photos')),ExpansionTile(title:Text('Inspection history (${records.length})'),children:List.generate(records.length,(j){final i=records.length-1-j,r=records[i];return ListTile(title:Text('${r['Structure']} — ${r['Staff']}'),subtitle:Text('${r['Date']}\nX: ${reading(r['Measured X'])} | Y: ${reading(r['Measured Y'])}'),onTap:()=>dpr(r),trailing:IconButton(icon:const Icon(Icons.edit),onPressed:()=>editRecord(i)),leading:(r['Photo']??'').isNotEmpty?Image.file(File(r['Photo']),width:48,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported)):null);}))]));}
+class StructureSearch extends SearchDelegate<String>{final Map<String,double> master;StructureSearch(this.master);@override List<Widget> buildActions(BuildContext c)=>[IconButton(onPressed:()=>query='',icon:const Icon(Icons.clear))];@override Widget buildLeading(BuildContext c)=>IconButton(onPressed:()=>close(c,''),icon:const Icon(Icons.arrow_back));Widget results(BuildContext c)=>ListView(children:master.keys.where((k)=>k.toLowerCase().contains(query.toLowerCase())).map((k)=>ListTile(title:Text(k),subtitle:Text('${master[k]} m'),onTap:()=>close(c,k))).toList());@override Widget buildResults(BuildContext c)=>results(c);@override Widget buildSuggestions(BuildContext c)=>results(c);}
+class DprPage extends StatefulWidget{final Map<String,dynamic> record;const DprPage({super.key,required this.record});@override State<DprPage> createState()=>_DprPage();}
+class _DprPage extends State<DprPage>{final key=GlobalKey();bool busy=false;String read(String k){final v=widget.record[k]?.toString()??'';return v.isEmpty?(k.startsWith('Measured')?'Not Measured':'—'):v;}Future<void> output(bool share)async{if(busy)return;setState(()=>busy=true);try{final boundary=key.currentContext!.findRenderObject() as RenderRepaintBoundary;final img=await boundary.toImage(pixelRatio:3);final bytes=await img.toByteData(format:ui.ImageByteFormat.png);img.dispose();final dir=await getApplicationDocumentsDirectory();final f=File('${dir.path}/DPR_${DateTime.now().millisecondsSinceEpoch}.png');await f.writeAsBytes(bytes!.buffer.asUint8List());if(share){await Share.shareXFiles([XFile(f.path)]);}else if(mounted){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Image saved in app storage: ${f.path}'),action:SnackBarAction(label:'Share',onPressed:()=>Share.shareXFiles([XFile(f.path)]))));}}catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));}finally{if(mounted)setState(()=>busy=false);}}
+Widget line(String k)=>Padding(padding:const EdgeInsets.symmetric(vertical:3),child:Text('$k: ${read(k)}',style:const TextStyle(color:Colors.white,fontSize:14)));
+@override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Inspection DPR')),bottomNavigationBar:SafeArea(child:Row(mainAxisAlignment:MainAxisAlignment.spaceEvenly,children:[TextButton.icon(onPressed:busy?null:()=>output(false),icon:const Icon(Icons.save),label:const Text('Save Image')),TextButton.icon(onPressed:busy?null:()=>output(true),icon:const Icon(Icons.share),label:const Text('Share DPR'))])),body:SingleChildScrollView(padding:const EdgeInsets.all(12),child:RepaintBoundary(key:key,child:Container(color:const Color(0xff101e30),padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[const Text('ATD INSPECTION REPORT',textAlign:TextAlign.center,style:TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.bold)),const Text('TRD – RAJKOT DIVISION | Western Railway',textAlign:TextAlign.center,style:TextStyle(color:Colors.lightBlueAccent)),const Divider(),for(final k in ['Structure','Date','Inspection Type','Length','Temperature','Chart X','Chart Y','Measured X','Measured Y'])line(k),for(final axis in ['X','Y'])Text('Deviation $axis: ${_dev(axis)}',style:const TextStyle(color:Colors.white)),const SizedBox(height:12),if((widget.record['Photo']??'').toString().isNotEmpty)Image.file(File(widget.record['Photo']),height:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Text('Photo unavailable',style:TextStyle(color:Colors.white)))else const Text('No inspection photo',style:TextStyle(color:Colors.white)),for(final k in ['Location','Staff','Remarks'])line(k),const Divider(),const Text('Developed by A. K. Mulchandani | JE/TRD/RJT',textAlign:TextAlign.center,style:TextS
